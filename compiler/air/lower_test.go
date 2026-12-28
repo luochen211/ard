@@ -2953,3 +2953,25 @@ func TestValidateRejectsForeignTypeTestOnStaticValue(t *testing.T) {
 		t.Fatalf("Validate error = %v, want a rejected dynamic type test", err)
 	}
 }
+
+// Issue #665: untyped Maybe::new() in nullable equality must lower with a
+// concrete operand type regardless of operand order.
+func TestLowerMaybeEqualityResolvesUntypedConstructorInBothOrders(t *testing.T) {
+	lowerSource(t, `
+		fn get_str() Str? { Maybe::new("hi") }
+		fn empty() $T? { Maybe::new() }
+		fn is_missing(x: $U?) Bool { Maybe::new() == x }
+		fn left_neq(x: Str?) Bool { Maybe::new() != x }
+		fn right_neq(x: Str?) Bool { x != Maybe::new() }
+		fn left_eq(x: Str?) Bool { Maybe::new() == x }
+		fn right_eq(x: Str?) Bool { x == Maybe::new() }
+		fn left_zero_arg_call() Bool { Maybe::new() != get_str() }
+		fn left_explicit() Bool { Maybe::new() == Maybe::new<Str>() }
+		fn right_explicit() Bool { Maybe::new<Str>() == Maybe::new() }
+		fn left_block(x: Str?) Bool { { Maybe::new() } != x }
+		fn right_block(x: Str?) Bool { x != { Maybe::new() } }
+		fn left_generic_call(x: Str?) Bool { empty() != x }
+		fn right_generic_call(x: Str?) Bool { x != empty() }
+		fn use_generic(x: Str?) Bool { is_missing(x) }
+	`)
+}

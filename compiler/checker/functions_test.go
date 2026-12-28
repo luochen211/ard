@@ -1808,3 +1808,126 @@ type IntCell = Cell<Int>
 		})
 	}
 }
+
+// Issue #665: nullable equality must infer an untyped Maybe::new() operand
+// symmetrically from either side and reject two unconstrained constructors
+// during checking rather than reaching AIR with an unresolved type variable.
+func TestMaybeEqualityResolvesUntypedConstructorSymmetrically(t *testing.T) {
+	t.Run("resolves concrete inner type on either side", func(t *testing.T) {
+		result := parse.Parse([]byte(`
+			fn get_str() Str? { Maybe::new("hi") }
+			fn empty() $T? { Maybe::new() }
+			fn left_neq(x: Str?) Bool { Maybe::new() != x }
+			fn right_neq(x: Str?) Bool { x != Maybe::new() }
+			fn left_eq(x: Str?) Bool { Maybe::new() == x }
+			fn right_eq(x: Str?) Bool { x == Maybe::new() }
+			fn left_with_zero_arg_call() Bool { Maybe::new() != get_str() }
+			fn left_with_explicit_type_arg() Bool { Maybe::new() == Maybe::new<Str>() }
+			fn left_block(x: Str?) Bool { { Maybe::new() } != x }
+			fn right_block(x: Str?) Bool { x != { Maybe::new() } }
+			fn left_generic_call(x: Str?) Bool { empty() != x }
+			fn right_generic_call(x: Str?) Bool { x != empty() }
+		`), "test.ard")
+		if len(result.Errors) > 0 {
+			t.Fatalf("parse errors: %v", result.Errors)
+		}
+		c := checker.New("test.ard", result.Program, nil)
+		c.Check()
+		if c.HasErrors() {
+			t.Fatalf("checker diagnostics: %v", c.Diagnostics())
+		}
+
+		for _, stmt := range c.Module().Program().Statements[2:] {
+			fn := stmt.Expr.(*checker.FunctionDef)
+			var left, right checker.Expression
+			switch expr := fn.Body.Stmts[0].Expr.(type) {
+			case *checker.Equality:
+				left, right = expr.Left, expr.Right
+			case *checker.Inequality:
+				left, right = expr.Left, expr.Right
+			default:
+				t.Fatalf("%s body = %T, want Equality or Inequality", fn.Name, fn.Body.Stmts[0].Expr)
+			}
+			for side, operand := range map[string]checker.Expression{"left": left, "right": right} {
+				maybeType, ok := operand.Type().(*checker.Maybe)
+				if !ok {
+					t.Fatalf("%s %s type = %T, want *checker.Maybe", fn.Name, side, operand.Type())
+				}
+				if got := resolvedCheckerType(maybeType.Of()); got != checker.Str {
+					t.Fatalf("%s %s inner type = %s, want concrete Str", fn.Name, side, got)
+				}
+			}
+		}
+	})
+
+	t.Run("preserves enclosing declaration generic", func(t *testing.T) {
+		result := parse.Parse([]byte(`
+			fn is_missing(x: $U?) Bool { Maybe::new() == x }
+			fn ok() Bool { is_missing(Maybe::new("hi")) }
+		`), "test.ard")
+		if len(result.Errors) > 0 {
+			t.Fatalf("parse errors: %v", result.Errors)
+		}
+		c := checker.New("test.ard", result.Program, nil)
+		c.Check()
+		if c.HasErrors() {
+			t.Fatalf("checker diagnostics: %v", c.Diagnostics())
+		}
+		fn := c.Module().Program().Statements[0].Expr.(*checker.FunctionDef)
+		eq := fn.Body.Stmts[0].Expr.(*checker.Equality)
+		leftMaybe, ok := eq.Left.Type().(*checker.Maybe)
+		if !ok {
+			t.Fatalf("left type = %T, want *checker.Maybe", eq.Left.Type())
+		}
+		if got := resolvedCheckerType(leftMaybe.Of()).String(); got != "$U" {
+			t.Fatalf("left inner type = %q, want declaration generic $U", got)
+		}
+	})
+
+	t.Run("rejects non-comparable nullable symmetrically", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			source string
+		}{
+			{"left untyped", "fn f(a: [Int]?) Bool { Maybe::new() == a }"},
+			{"right untyped", "fn f(a: [Int]?) Bool { a == Maybe::new() }"},
+			{"left block", "fn f(a: [Int]?) Bool { { Maybe::new() } == a }"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				result := parse.Parse([]byte(tc.source), "test.ard")
+				if len(result.Errors) > 0 {
+					t.Fatalf("parse errors: %v", result.Errors)
+				}
+				c := checker.New("test.ard", result.Program, nil)
+				c.Check()
+				if !c.HasErrors() || !strings.Contains(diagnosticsString(c.Diagnostics()), "Invalid: [Int]? == [Int]?") {
+					t.Fatalf("diagnostics = %v, want Invalid: [Int]? == [Int]?", c.Diagnostics())
+				}
+			})
+		}
+	})
+
+	t.Run("rejects two unconstrained Maybe::new constructors", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			source string
+		}{
+			{"eq", "fn f() Bool { Maybe::new() == Maybe::new() }"},
+			{"neq", "fn f() Bool { Maybe::new() != Maybe::new() }"},
+			{"receiver context", "fn f() Str { (Maybe::new() == Maybe::new()).to_str() }"},
+			{"block wrapped", "fn f() Bool { { Maybe::new() } == { Maybe::new() } }"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				result := parse.Parse([]byte(tc.source), "test.ard")
+				if len(result.Errors) > 0 {
+					t.Fatalf("parse errors: %v", result.Errors)
+				}
+				c := checker.New("test.ard", result.Program, nil)
+				c.Check()
+				if !c.HasErrors() || !strings.Contains(diagnosticsString(c.Diagnostics()), "Unresolved generic") {
+					t.Fatalf("diagnostics = %v, want unresolved generic error", c.Diagnostics())
+				}
+			})
+		}
+	})
+}

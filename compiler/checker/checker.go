@@ -10118,6 +10118,29 @@ func (c *Checker) checkExprInner(expr parse.Expression, expectedReturn Type) Exp
 					if leftIsMaybe && rightIsMaybe {
 						leftInner := leftMaybe.Of()
 						rightInner := rightMaybe.Of()
+						leftUnresolved := firstUnresolvedCallTypeVar(leftInner)
+						rightUnresolved := firstUnresolvedCallTypeVar(rightInner)
+						if leftUnresolved != nil && rightUnresolved != nil {
+							c.addDiagnostic(unresolvedGenericDiagnostic{Generic: leftUnresolved.String(), Span: c.sourceSpan(s.Left.GetLocation())}.build())
+							return nil
+						}
+						if leftUnresolved != nil {
+							bindDirectUnresolvedCallTypeVar(leftInner, rightInner)
+							setMaybeConstructorElementType(left, rightInner)
+							if unresolved := firstUnresolvedCallTypeVar(left.Type()); unresolved != nil {
+								c.addDiagnostic(unresolvedGenericDiagnostic{Generic: unresolved.String(), Span: c.sourceSpan(s.Left.GetLocation())}.build())
+								return nil
+							}
+							leftInner = left.Type().(*Maybe).Of()
+						} else if rightUnresolved != nil {
+							bindDirectUnresolvedCallTypeVar(rightInner, leftInner)
+							setMaybeConstructorElementType(right, leftInner)
+							if unresolved := firstUnresolvedCallTypeVar(right.Type()); unresolved != nil {
+								c.addDiagnostic(unresolvedGenericDiagnostic{Generic: unresolved.String(), Span: c.sourceSpan(s.Right.GetLocation())}.build())
+								return nil
+							}
+							rightInner = right.Type().(*Maybe).Of()
+						}
 						maybeEqualityCompatible := func(expected Type, actual Type) bool {
 							// Equality lowering has no coercion point, so the foreign
 							// scalar coercions do not apply here.
@@ -11864,31 +11887,42 @@ func (c *Checker) checkScalarOperands(leftExpr, rightExpr parse.Expression) (Exp
 	return observeReference(left), observeReference(right)
 }
 
+func isZeroArgCall(expr parse.Expression) bool {
+	switch call := expr.(type) {
+	case *parse.FunctionCall:
+		return len(call.Args) == 0
+	case *parse.FunctionValueCall:
+		return len(call.Args) == 0
+	case *parse.InstanceMethod:
+		return len(call.Method.Args) == 0
+	case *parse.StaticFunction:
+		return len(call.Function.Args) == 0
+	}
+	return false
+}
+
 func (c *Checker) checkScalarOperandExprs(leftExpr, rightExpr parse.Expression) (Expression, Expression) {
 	leftLit := isUntypedNumLiteral(leftExpr)
 	rightLit := isUntypedNumLiteral(rightExpr)
 	if leftLit == rightLit {
+		leftZeroArg := isZeroArgCall(leftExpr)
+		rightZeroArg := isZeroArgCall(rightExpr)
+		if leftZeroArg && !rightZeroArg {
+			right := c.checkExpr(rightExpr)
+			if right == nil {
+				return nil, nil
+			}
+			if firstUnresolvedCallTypeVar(right.Type()) == nil {
+				return c.checkExprWithExpectedCall(leftExpr, right.Type()), right
+			}
+			return c.checkExpr(leftExpr), right
+		}
 		left := c.checkExpr(leftExpr)
 		if left == nil {
 			return nil, nil
 		}
-		switch right := rightExpr.(type) {
-		case *parse.FunctionCall:
-			if len(right.Args) == 0 {
-				return left, c.checkExprWithExpectedCall(rightExpr, left.Type())
-			}
-		case *parse.FunctionValueCall:
-			if len(right.Args) == 0 {
-				return left, c.checkExprWithExpectedCall(rightExpr, left.Type())
-			}
-		case *parse.InstanceMethod:
-			if len(right.Method.Args) == 0 {
-				return left, c.checkExprWithExpectedCall(rightExpr, left.Type())
-			}
-		case *parse.StaticFunction:
-			if len(right.Function.Args) == 0 {
-				return left, c.checkExprWithExpectedCall(rightExpr, left.Type())
-			}
+		if rightZeroArg && firstUnresolvedCallTypeVar(left.Type()) == nil {
+			return left, c.checkExprWithExpectedCall(rightExpr, left.Type())
 		}
 		return left, c.checkExpr(rightExpr)
 	}

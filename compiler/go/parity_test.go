@@ -3769,6 +3769,22 @@ func TestGoTargetParityMaybeResultCombinators(t *testing.T) {
 			`,
 		},
 		{
+			name: "maybe equality infers untyped none on left and right",
+			input: `
+				fn get_str() Str? { Maybe::new("hi") }
+				fn empty() $T? { Maybe::new() }
+				fn main() Bool {
+					let some: Str? = Maybe::new("hi")
+					let none: Str? = Maybe::new()
+					let a = Maybe::new() != some and some != Maybe::new()
+					let b = Maybe::new() == none and none == Maybe::new()
+					let c = Maybe::new() != get_str() and Maybe::new() == Maybe::new<Str>()
+					let d = { Maybe::new() } != some and empty() == none
+					a and b and c and d
+				}
+			`,
+		},
+		{
 			name: "maybe expect returns value",
 			input: `
 				fn main() Int {
